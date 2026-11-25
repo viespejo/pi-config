@@ -30,7 +30,7 @@ class DoctorReportPanel {
 		this.container.addChild(new Spacer(1));
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		return this.container.render(width);
 	}
 
