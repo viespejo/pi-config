@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -419,14 +419,62 @@ function makeNvrRetryMetadata(firstError, retryResolution, initialResolution) {
   };
 }
 
-function openViaNvim(filePath, config, options = {}) {
-  runEditorCommand("nvim", [...NVIM_INIT_ARGS, filePath]);
+class TmuxPromptEditorError extends Error {}
+
+async function openNvimInTmuxPane(args, env) {
+  const targetPane = String(env.TMUX_PANE ?? "").trim();
+  if (!env.TMUX || !/^%\d+$/.test(targetPane)) return false;
+
+  const runTmux = (...args) =>
+    spawnSync("tmux", args, { encoding: "utf8", env: { ...process.env, ...env } });
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-editor-tmux-"));
+  const statusPath = path.join(workDir, "status");
+
+  try {
+    const split = runTmux(
+      "split-window", "-v", "-l", "40%", "-t", targetPane,
+      "-c", process.cwd(), "-P", "-F", "#{pane_id}",
+      "-e", `PATH=${env.PATH ?? process.env.PATH ?? ""}`,
+      "sh", "-c", 'status=$1; shift; nvim "$@"; result=$?; printf "%s\\n" "$result" > "$status"; exit "$result"',
+      "sh", statusPath, ...args,
+    );
+    if (split.error || split.status !== 0) return false;
+
+    const pane = String(split.stdout ?? "").trim();
+    if (!/^%\d+$/.test(pane)) {
+      throw new TmuxPromptEditorError("Could not identify the tmux prompt editor pane");
+    }
+
+    // Also detect a pane killed before its shell can record Neovim's exit status.
+    while (true) {
+      const probe = runTmux("display-message", "-p", "-t", pane, "#{pane_id} #{pane_dead}");
+      const state = String(probe.stdout ?? "").trim();
+      if (state === `${pane} 1`) runTmux("kill-pane", "-t", pane);
+      if (probe.status !== 0 || state !== `${pane} 0`) break;
+      await sleep(100);
+    }
+
+    const status = await fs.readFile(statusPath, "utf8").catch(() => "");
+    if (status.trim() !== "0") {
+      throw new TmuxPromptEditorError("Neovim did not exit successfully in the tmux prompt editor pane");
+    }
+    return true;
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function openViaNvim(filePath, config, options = {}) {
+  const args = [...NVIM_INIT_ARGS, filePath];
+  const usedTmuxPane = options.tmuxPromptFallback &&
+    await openNvimInTmuxPane(args, options.env);
+  if (!usedTmuxPane) runEditorCommand("nvim", args);
 
   const decision = {
     requestedMode: config.openMode,
     effectiveMode: "nvim",
     command: "nvim",
-    waitMode: "process",
+    waitMode: usedTmuxPane ? "tmux-pane" : "process",
   };
 
   const fallbackFrom = String(options.fallbackFrom ?? "").trim();
@@ -716,12 +764,16 @@ async function openEditor(filePath, config, env = process.env, options = {}) {
       fallbackFrom: "nvr",
       nvrResolution,
       nvrError: nvrResult.error,
+      tmuxPromptFallback: options.tmuxPromptFallback,
+      env,
     });
   }
 
   return openViaNvim(filePath, config, {
     fallbackFrom: hasNvr ? "nvr-no-target-server" : "nvr-unavailable",
     nvrResolution,
+    tmuxPromptFallback: options.tmuxPromptFallback,
+    env,
   });
 }
 
@@ -851,4 +903,4 @@ async function openDiffEditor(
   return openEditorArgs(editorArgs, config, env);
 }
 
-export { isNvrConnectionLostError, openDiffEditor, openEditor, openEditorArgs };
+export { isNvrConnectionLostError, openDiffEditor, openEditor, openEditorArgs, TmuxPromptEditorError };

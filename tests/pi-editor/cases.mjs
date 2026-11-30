@@ -84,6 +84,65 @@ async function withPathPrefix(pathPrefix, run) {
 
 export const testCases = [
   {
+    name: "auto-context-editor-falls-back-to-a-lower-tmux-pane",
+    ac: ["AC-6"],
+    run: async () => {
+      const sandbox = await makeTempDir("pi-editor-tmux-test-");
+      try {
+        const prompt = path.join(sandbox, "prompt with spaces.md");
+        const events = path.join(sandbox, "events");
+        await writeExecutable(path.join(sandbox, "nvr"), "#!/bin/sh\nexit 0\n");
+        await writeExecutable(path.join(sandbox, "tmux"), `#!/bin/sh
+case "$1" in
+  split-window)
+    [ "$2 $3 $4 $5 $6" = '-v -l 40% -t %42' ] || exit 1
+    echo split >> "$PI_TEST_EVENTS"
+    [ "$PI_TEST_SCENARIO" != unavailable ] || exit 1
+    while [ "$1" != sh ]; do shift; done
+    "$@"
+    echo %43
+    ;;
+  display-message) exit 1 ;;
+esac
+`);
+        await writeExecutable(path.join(sandbox, "nvim"), `#!/bin/sh
+for file do :; done
+printf 'edited prompt\\n' >> "$file"
+if [ "$PI_TEST_SCENARIO" = failed ]; then exit 1; fi
+`);
+
+        for (const [scenario, expectedPrompt] of [
+          ["success", "original\nedited prompt"],
+          ["failed", "original"],
+          ["unavailable", "original\nedited prompt"],
+        ]) {
+          await fs.writeFile(prompt, "original");
+          await fs.writeFile(events, "");
+          const result = spawnSync(process.execPath, ["scripts/pi-editor.mjs", prompt], {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${sandbox}:${process.env.PATH}`,
+              TMUX: "test",
+              TMUX_PANE: "%42",
+              PI_EDITOR_OWNER_PANE: "",
+              PI_EDITOR_OPEN_MODE: "auto",
+              PI_EDITOR_ERROR_POLICY: "soft",
+              PI_EDITOR_WORKING_MODE: "temp",
+              PI_TEST_SCENARIO: scenario,
+              PI_TEST_EVENTS: events,
+            },
+          });
+          assert(result.status === 0, `Editor should return to Pi (${scenario}): ${result.stderr}`);
+          assert((await fs.readFile(events, "utf8")) === "split\n", `Expected a lower pane attempt (${scenario})`);
+          assert((await fs.readFile(prompt, "utf8")).trim() === expectedPrompt, `Unexpected prompt (${scenario})`);
+        }
+      } finally {
+        await fs.rm(sandbox, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     name: "context-editor-setup-disables-buffer-autoformat-on-both-routes",
     ac: ["AC-3", "AC-6"],
     setup:

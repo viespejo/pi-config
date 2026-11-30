@@ -178,6 +178,8 @@ Precedence:
 | `auto` | Try `nvr` first (same server resolution and retry path as `nvr` mode). | Degrade to `nvim` in the editor-open path and continue. | Connection-loss retry is attempted; if still failing, soft-mode policy applies. |
 | `nvr` | Require `nvr` path as requested mode (same `nvr` resolution/open logic as `auto` pre-fallback stage). | Raise `nvr` error to workflow layer; in `soft` mode workflow may still recover via fallback `nvim`. | Workflow intentionally skips fallback open for connection-loss to avoid stranded temp editing state. |
 
+For prompts in `auto` mode, the local Neovim fallback first tries to open a lower tmux pane (40% height) beside the Pi pane identified by `TMUX_PANE`. Pi waits for Neovim to exit before importing the prompt. If tmux is absent or cannot create the pane, Neovim opens in the current terminal. If the pane is killed or Neovim exits with an error after the split, soft mode keeps the original draft and does not reopen the editor. Plain and diff modes do not use this fallback.
+
 Operator guidance:
 
 - Use `auto` for day-to-day reliability (preferred default).

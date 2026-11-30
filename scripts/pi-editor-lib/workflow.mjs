@@ -12,7 +12,7 @@ import {
 import { MARKERS, resolveConfigDetailed } from "./config.mjs";
 import { discoverSessionFileDetailed } from "./session-discovery.mjs";
 import { entryId, parseJsonlSession, selectBranch } from "./session-core.mjs";
-import { isNvrConnectionLostError, openEditor } from "./editor-open.mjs";
+import { isNvrConnectionLostError, openEditor, TmuxPromptEditorError } from "./editor-open.mjs";
 
 function resolveCwd(env) {
   return env.PI_EDITOR_CWD_HINT || env.PWD || process.cwd();
@@ -194,7 +194,7 @@ async function runEditorContext(options) {
     });
 
     const editorDecision = await Promise.resolve(
-      openEditorImpl(workingPath, config),
+      openEditorImpl(workingPath, config, env, { tmuxPromptFallback: true }),
     );
     await appendDebug(config.debug, "editor-returned", {
       workingPath,
@@ -244,11 +244,14 @@ async function runEditorContext(options) {
       throw error;
     }
 
-    const skipFallbackForConnectionLoss = isNvrConnectionLostError(error);
+    const tmuxEditorFailed = error instanceof TmuxPromptEditorError;
 
-    if (skipFallbackForConnectionLoss) {
+    if (tmuxEditorFailed || isNvrConnectionLostError(error)) {
+      if (tmuxEditorFailed && config.workingMode === "temp") {
+        await fs.rm(path.dirname(workingPath), { recursive: true, force: true }).catch(() => {});
+      }
       await appendDebug(config.debug, "soft-skip-fallback", {
-        reason: "nvr-connection-lost",
+        reason: tmuxEditorFailed ? "tmux-prompt-editor-failed" : "nvr-connection-lost",
         action: "skip-fallback-editor-open",
       });
     } else {
