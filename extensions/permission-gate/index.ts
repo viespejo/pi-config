@@ -44,6 +44,7 @@ import { assessReadRequest } from "./read-policy.ts";
 import { classifyBashRisk } from "./bash-risk.ts";
 import { registerPgateCommand } from "./pgate-command.ts";
 import { approvalSelectWithInlineNote } from "./approval-select.ts";
+import { findRepoRoot, isGateEnabled, isTrustedRepo, type GateState } from "./trusted-repos.ts";
 
 export { computeWriteDiffPreviewLocal, summarizeWriteForPrompt };
 export type { WritePreviewResult } from "./write-preview.ts";
@@ -98,11 +99,27 @@ export default function (pi: ExtensionAPI) {
   // In-memory allow list for the running session. If the user chooses
   // "always allow for this session" we add the tool name here and skip prompts.
   const sessionAllow = new Set<string>();
-  const gateState = { enabled: true };
+  const gateState: GateState = { mode: "default" };
 
   let warmupStarted = false;
   let internalDiffFallbackNotified = false;
   pi.on("session_start", async (_event, ctx) => {
+    gateState.mode = "default";
+    const root = findRepoRoot(ctx.cwd ?? process.cwd());
+    if (root) {
+      try {
+        if (isTrustedRepo(root)) gateState.mode = "trusted";
+      } catch (error) {
+        try {
+          if (ctx.hasUI) {
+            ctx.ui.notify(`permission-gate: could not read trusted repos; gate stays enabled. ${String(error)}`, "warning");
+          }
+        } catch {
+          // best effort only
+        }
+      }
+    }
+
     if (warmupStarted) return;
     warmupStarted = true;
     // Warm up internal diff loader early so the first edit confirmation has less latency.
@@ -126,7 +143,7 @@ export default function (pi: ExtensionAPI) {
   registerPgateCommand(pi, sessionAllow, gateState);
 
   pi.on("tool_call", async (event, ctx) => {
-    if (!gateState.enabled) return;
+    if (!isGateEnabled(gateState)) return;
 
     const gateCtx = ctx as unknown as GateCtx;
     const typedEvent = event as { toolName?: string; input?: unknown };

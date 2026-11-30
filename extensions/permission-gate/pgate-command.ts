@@ -8,6 +8,14 @@ import {
 } from "./permission-rules.ts";
 import { classifyBashRisk } from "./bash-risk.ts";
 import { assessReadRequest } from "./read-policy.ts";
+import { findRepoRoot, isGateEnabled, setRepoTrust, type GateState } from "./trusted-repos.ts";
+
+const MODE_LABELS: Record<GateState["mode"], string> = {
+  default: "Enabled (default)",
+  trusted: "YOLO (trusted repo)",
+  enabled: "Enabled (session override)",
+  disabled: "YOLO (session override)",
+};
 
 type NotifyLevel = "info" | "warning" | "error";
 
@@ -26,7 +34,7 @@ function notifyCommand(ctx: any, message: string, level: NotifyLevel = "info") {
 export function registerPgateCommand(
   pi: ExtensionAPI,
   sessionAllow: Set<string>,
-  gateState: { enabled: boolean },
+  gateState: GateState,
 ) {
   if (typeof (pi as any).registerCommand !== "function") {
     return;
@@ -34,7 +42,7 @@ export function registerPgateCommand(
 
   pi.registerCommand("pgate", {
     description:
-      "permission-gate operational command: status|enable|disable|test|reload|clear-session",
+      "permission-gate operational command: status|enable|disable|trust|untrust|test|reload|clear-session",
     handler: async (args, ctx) => {
       const raw = String(args ?? "").trim();
       const [subcommand, ...rest] =
@@ -42,12 +50,31 @@ export function registerPgateCommand(
       const cwd = (ctx as any).cwd ?? process.cwd();
 
       if (subcommand === "enable" || subcommand === "disable") {
-        gateState.enabled = subcommand === "enable";
+        gateState.mode = subcommand === "enable" ? "enabled" : "disabled";
         notifyCommand(
           ctx,
-          `permission-gate ${gateState.enabled ? "enabled" : "disabled"} for this session.`,
+          `permission-gate ${isGateEnabled(gateState) ? "enabled" : "disabled"} for this session.`,
           "info",
         );
+        return;
+      }
+
+      if (subcommand === "trust" || subcommand === "untrust") {
+        const root = findRepoRoot(cwd);
+        if (!root || rest.length > 0) {
+          notifyCommand(ctx, `Run /pgate ${subcommand} without arguments inside a Git working tree.`, "warning");
+          return;
+        }
+
+        const trusted = subcommand === "trust";
+        try {
+          setRepoTrust(root, trusted);
+        } catch (error) {
+          notifyCommand(ctx, `Could not update trusted repos: ${String(error)}`, "error");
+          return;
+        }
+        gateState.mode = trusted ? "trusted" : "default";
+        notifyCommand(ctx, `permission-gate: ${MODE_LABELS[gateState.mode]} — ${root}`);
         return;
       }
 
@@ -56,7 +83,7 @@ export function registerPgateCommand(
         const count = totalRuleCount(state);
         notifyCommand(
           ctx,
-          `permission-gate status: enabled=${gateState.enabled}, source=${state.activeSource}, rules=${count} (allow=${state.merged.allow.length}, ask=${state.merged.ask.length}, deny=${state.merged.deny.length}), warnings=${state.warnings.length}`,
+          `permission-gate status: enabled=${isGateEnabled(gateState)}, mode=${MODE_LABELS[gateState.mode]}, source=${state.activeSource}, rules=${count} (allow=${state.merged.allow.length}, ask=${state.merged.ask.length}, deny=${state.merged.deny.length}), warnings=${state.warnings.length}`,
           "info",
         );
         return;
@@ -148,7 +175,7 @@ export function registerPgateCommand(
 
       notifyCommand(
         ctx,
-        "Unknown /pgate subcommand. Use: status | enable | disable | test Bash(...) | test Read(...) | reload | clear-session",
+        "Unknown /pgate subcommand. Use: status | enable | disable | trust | untrust | test Bash(...) | test Read(...) | reload | clear-session",
         "warning",
       );
     },

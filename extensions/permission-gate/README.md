@@ -182,12 +182,24 @@ matching is performed per shell segment (`&&`, `||`, `;`, `|`, newline boundarie
 
 ---
 
+## Trusted repositories (YOLO mode)
+
+By default, the gate is enabled. Run `/pgate trust` inside a Git working tree to turn it off immediately and start future sessions in that working tree with the gate disabled. This is equivalent to `/pgate disable`: the extension skips all its approvals and blocks, including hard-deny rules. Trust applies to the checkout path, not its current branch or contents.
+
+The extension stores exact, canonical Git root paths in `~/.pi/agent/permission-gate-trust.json`. Subdirectories use the same root; nested repos, other clones, and linked worktrees need separate trust entries. Project `.pi/settings.json` cannot grant trust, and its permission rules and precedence are unchanged.
+
+Run `/pgate enable` to turn the gate back on for the current session, or `/pgate untrust` to turn it on and remove the saved entry. Already-running sessions do not pick up changes to the list until they start or reload a session. If the root cannot be verified or the trust list cannot be read, the gate starts enabled.
+
 ## `/pgate` command
 
 Available subcommands:
 
 - `/pgate status`
-  - shows active settings source, rule counts, warnings
+  - shows whether the gate is enabled, why, and the settings source, rule counts, and warnings
+- `/pgate enable` / `/pgate disable`
+  - overrides the gate mode for this session without changing saved trust
+- `/pgate trust` / `/pgate untrust`
+  - saves or revokes trust for the current Git working tree and applies the change immediately
 - `/pgate test Bash(<command>)`
   - evaluates bash config + risk classification and reports result
 - `/pgate test Read(<path>)`
@@ -197,7 +209,7 @@ Available subcommands:
 - `/pgate clear-session`
   - clears in-memory non-bash session allow-list
 
-`/pgate reload` does **not** clear session allow-list.
+`/pgate reload` does **not** clear the session allow-list or reload repository trust. `/pgate test` evaluates the policy even when the gate is disabled.
 
 ---
 

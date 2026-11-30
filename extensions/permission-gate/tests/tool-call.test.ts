@@ -583,6 +583,78 @@ describe("permission-gate tool_call", () => {
     assert.match(ui.notifications[4]!.message, /session allow-list cleared/i);
   });
 
+  it("uses personal repo trust for YOLO and keeps manual overrides session-scoped", async (t) => {
+    const fixture = await fs.mkdtemp(nodePath.join(os.tmpdir(), "pg-trust-"));
+    const oldHome = process.env.HOME;
+    t.after(async () => {
+      if (oldHome === undefined) delete process.env.HOME;
+      else process.env.HOME = oldHome;
+      clearPermissionStateCache();
+      await fs.rm(fixture, { recursive: true, force: true });
+    });
+    process.env.HOME = nodePath.join(fixture, "home");
+
+    const repo = nodePath.join(fixture, "repo");
+    const cwd = nodePath.join(repo, "subdirectory");
+    await fs.mkdir(cwd, { recursive: true });
+    initGitRepo(repo);
+    const root = await fs.realpath(repo);
+    const trustFile = nodePath.join(process.env.HOME, ".pi", "agent", "permission-gate-trust.json");
+    await writeJson(nodePath.join(cwd, ".pi", "settings.json"), {
+      permissionGate: { trustedRepos: [root] },
+    });
+    await writeJson(nodePath.join(cwd, ".pi", "permission-gate-trust.json"), [root]);
+
+    const ui = makeUI({});
+    const ctx = { cwd, hasUI: false, ui: ui.ui };
+    const readSecret = { toolName: "read", input: { path: ".env" } };
+    const gate = setupExtension();
+    await gate.emit("session_start", {}, ctx);
+    assert.match((await gate.emit("tool_call", readSecret, ctx))?.reason, /hard-deny/);
+    await gate.runCommand("pgate", "disable", ctx);
+    assert.equal(await gate.emit("tool_call", readSecret, ctx), undefined);
+    await assert.rejects(fs.access(trustFile), { code: "ENOENT" });
+
+    await gate.runCommand("pgate", "trust", ctx);
+    assert.deepEqual(JSON.parse(await fs.readFile(trustFile, "utf8")), [root]);
+    const restarted = setupExtension();
+    await restarted.emit("session_start", {}, ctx);
+    await restarted.runCommand("pgate", "status", ctx);
+    assert.match(ui.notifications.at(-1)!.message, /enabled=false, mode=YOLO \(trusted repo\)/);
+    assert.equal(await restarted.emit("tool_call", readSecret, ctx), undefined);
+
+    await restarted.runCommand("pgate", "enable", ctx);
+    await restarted.runCommand("pgate", "status", ctx);
+    assert.match(ui.notifications.at(-1)!.message, /enabled=true, mode=Enabled \(session override\)/);
+    assert.match((await restarted.emit("tool_call", readSecret, ctx))?.reason, /hard-deny/);
+    assert.deepEqual(JSON.parse(await fs.readFile(trustFile, "utf8")), [root]);
+    await restarted.emit("session_start", {}, ctx);
+    assert.equal(await restarted.emit("tool_call", readSecret, ctx), undefined);
+
+    const nested = nodePath.join(repo, "nested");
+    await fs.mkdir(nested);
+    initGitRepo(nested);
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Test"], { cwd: repo, stdio: "ignore" });
+    const worktree = nodePath.join(fixture, "worktree");
+    execFileSync("git", ["worktree", "add", "--detach", worktree], { cwd: repo, stdio: "ignore" });
+    for (const otherCwd of [nested, worktree, fixture]) {
+      const other = { ...ctx, cwd: otherCwd };
+      await gate.emit("session_start", {}, other);
+      assert.match((await gate.emit("tool_call", readSecret, other))?.reason, /hard-deny/);
+    }
+
+    await restarted.runCommand("pgate", "untrust", ctx);
+    assert.deepEqual(JSON.parse(await fs.readFile(trustFile, "utf8")), []);
+    assert.match((await restarted.emit("tool_call", readSecret, ctx))?.reason, /hard-deny/);
+
+    await fs.writeFile(trustFile, "not JSON");
+    await restarted.emit("session_start", {}, ctx);
+    await restarted.runCommand("pgate", "trust", ctx);
+    assert.equal(ui.notifications.at(-1)!.level, "error");
+    assert.equal(await fs.readFile(trustFile, "utf8"), "not JSON");
+    assert.match((await restarted.emit("tool_call", readSecret, ctx))?.reason, /hard-deny/);
+  });
+
   it("/pgate reload keeps session allow-list, /pgate clear-session clears it", async () => {
     clearPermissionStateCache();
     const gate = setupExtension();
