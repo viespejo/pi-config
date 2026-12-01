@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node tests/pi-editor/run.mjs",
+    "test:prompt-history": "vitest run tests/prompt-history-startup.test.mjs tests/prompt-history.test.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
