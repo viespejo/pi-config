@@ -148,7 +148,7 @@ export async function executePlanFlow(
       : `Start execution at Task ${resumeTaskNumber}.`;
   const resumeContext = `\n\n<runtime_resume_instruction>${resumeInstruction}</runtime_resume_instruction>`;
 
-  let finalPrompt = `${executePrompt}\n\n<plan>\n${planContent}\n</plan>\n\n<plan_filename>${plan.filename}</plan_filename>${resumeContext}`;
+  let finalPrompt = `${executePrompt}\n\n<plan>\n${planContent}\n</plan>\n\n<plan_filename>${plan.filename}</plan_filename>${resumeContext}\n\nFirst read the plan's log file`;
   const extensionRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const executionLogCliCommand = `${process.execPath} ${path.join(extensionRoot, "bin", "planning-log.mjs")}`;
 
